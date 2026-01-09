@@ -1,0 +1,300 @@
+---
+title: "Datamanagement"
+author: "RJ Eck"
+date: "08-05-2025"
+format: html
+---
+
+# Settings
+
+```{r} 
+library(tidyverse)
+library(here)
+library(readxl)
+```
+
+# Critical care meta-analyses
+
+### Rename all meta analyses and corresponding outcomes
+We load all meta-analyses from a previous project in which they were stored as .tsa files
+First we use a script to create a mapping between the TSA filenames and their new names
+
+```{r}
+# Function to convert Roman numerals to Arabic numerals
+roman_to_arabic <- function(roman) {
+    roman_dict <- c(
+        "I" = 1, "II" = 2, "III" = 3, "IV" = 4, "V" = 5,
+        "VI" = 6, "VII" = 7, "VIII" = 8, "IX" = 9, "X" = 10
+    )
+
+    # Return the numeric value if found in the dictionary, otherwise return the original
+    if (roman %in% names(roman_dict)) {
+        return(roman_dict[roman])
+    } else {
+        return(roman)
+    }
+}
+
+# Get all TSA files in the directory
+files <- list.files("source files", pattern = "\\.TSA$", full.names = FALSE)
+cat(sprintf("Total TSA files found: %d\n", length(files)))
+
+# Create a data frame to store old and new filenames
+rename_df <- data.frame(old_name = character(), new_name = character(), stringsAsFactors = FALSE)
+
+# Track unmatched files
+unmatched_files <- character()
+
+# Process each file
+for (filename in files) {
+    matched <- FALSE
+
+    # Pattern 1: Files with "up_" and Roman numerals like 14up_I_Mort.TSA
+    if (grepl("up_[IVX]+_", filename)) {
+        match <- regexpr("(\\d+)up_([IVX]+)_", filename, perl = TRUE)
+        if (match > 0) {
+            match_length <- attr(match, "match.length")
+            matched_text <- substr(filename, match, match + match_length - 1)
+
+            # Extract meta-analysis number and outcome Roman numeral
+            ma_number <- gsub("up_.*$", "", matched_text)
+            outcome_roman <- gsub("^\\d+up_", "", matched_text)
+            outcome_roman <- gsub("_$", "", outcome_roman)
+
+            # Convert Roman numeral to Arabic
+            outcome_number <- roman_to_arabic(outcome_roman)
+
+            # Create new filename (without .TSA extension)
+            new_name <- paste0("ma", ma_number, "o", outcome_number)
+
+            # Add to data frame
+            rename_df <- rbind(rename_df, data.frame(old_name = filename, new_name = new_name, stringsAsFactors = FALSE))
+            matched <- TRUE
+        }
+    }
+
+    # Pattern 2: Files like 611_II_MicrobiologicalCure.TSA (number followed by Roman numeral and description)
+    if (!matched && grepl("_[IVX]+_", filename)) {
+        match <- regexpr("(\\d+)_([IVX]+)_", filename, perl = TRUE)
+        if (match > 0) {
+            match_length <- attr(match, "match.length")
+            matched_text <- substr(filename, match, match + match_length - 1)
+
+            # Extract meta-analysis number and outcome Roman numeral
+            parts <- strsplit(matched_text, "_")[[1]]
+            ma_number <- parts[1]
+            outcome_roman <- parts[2]
+
+            # Convert Roman numeral to Arabic
+            outcome_number <- roman_to_arabic(outcome_roman)
+
+            # Create new filename (without .TSA extension)
+            new_name <- paste0("ma", ma_number, "o", outcome_number)
+
+            # Add to data frame
+            rename_df <- rbind(rename_df, data.frame(old_name = filename, new_name = new_name, stringsAsFactors = FALSE))
+            matched <- TRUE
+        }
+    }
+
+    # Pattern 3: Standard files like 10_3_MortalityCombined.TSA
+    if (!matched) {
+        match <- regexpr("^(\\d+)_(\\d+)", filename, perl = TRUE)
+        if (match > 0) {
+            match_length <- attr(match, "match.length")
+            matched_text <- substr(filename, match, match + match_length - 1)
+
+            # Extract meta-analysis number and outcome number
+            parts <- strsplit(matched_text, "_")[[1]]
+            ma_number <- parts[1]
+            outcome_number <- parts[2]
+
+            # Create new filename (without .TSA extension)
+            new_name <- paste0("ma", ma_number, "o", outcome_number)
+
+            # Add to data frame
+            rename_df <- rbind(rename_df, data.frame(old_name = filename, new_name = new_name, stringsAsFactors = FALSE))
+            matched <- TRUE
+        }
+    }
+
+    # Pattern 4: Files like 334_I.TSA (number followed by Roman numeral)
+    if (!matched) {
+        match <- regexpr("^(\\d+)_([IVX]+)\\.TSA$", filename, perl = TRUE)
+        if (match > 0) {
+            # Extract meta-analysis number and outcome Roman numeral
+            ma_number <- gsub("_.*$", "", filename)
+            outcome_roman <- gsub("^\\d+_", "", filename)
+            outcome_roman <- gsub("\\.TSA$", "", outcome_roman)
+
+            # Convert Roman numeral to Arabic
+            outcome_number <- roman_to_arabic(outcome_roman)
+
+            # Create new filename (without .TSA extension)
+            new_name <- paste0("ma", ma_number, "o", outcome_number)
+
+            # Add to data frame
+            rename_df <- rbind(rename_df, data.frame(old_name = filename, new_name = new_name, stringsAsFactors = FALSE))
+            matched <- TRUE
+        }
+    }
+
+    # Pattern 5: Files like 403.1 - In-hospital mortality.TSA
+    if (!matched) {
+        match <- regexpr("^(\\d+)\\.(\\d+)", filename, perl = TRUE)
+        if (match > 0) {
+            match_length <- attr(match, "match.length")
+            matched_text <- substr(filename, match, match + match_length - 1)
+
+            # Extract meta-analysis number and outcome number
+            parts <- strsplit(matched_text, "\\.")[[1]]
+            ma_number <- parts[1]
+            outcome_number <- parts[2]
+
+            # Create new filename (without .TSA extension)
+            new_name <- paste0("ma", ma_number, "o", outcome_number)
+
+            # Add to data frame
+            rename_df <- rbind(rename_df, data.frame(old_name = filename, new_name = new_name, stringsAsFactors = FALSE))
+            matched <- TRUE
+        }
+    }
+
+    # Pattern 6: Files like 105_mortality_albumin_Delaney.TSA
+    if (!matched) {
+        match <- regexpr("^(\\d+)_", filename, perl = TRUE)
+        if (match > 0) {
+            # Extract meta-analysis number
+            ma_number <- gsub("_.*$", "", filename)
+
+            # Assume outcome number is 1 for these files
+            outcome_number <- 1
+
+            # Create new filename (without .TSA extension)
+            new_name <- paste0("ma", ma_number, "o", outcome_number)
+
+            # Add to data frame
+            rename_df <- rbind(rename_df, data.frame(old_name = filename, new_name = new_name, stringsAsFactors = FALSE))
+            matched <- TRUE
+        }
+    }
+
+    # If no pattern matched, add to unmatched files
+    if (!matched) {
+        unmatched_files <- c(unmatched_files, filename)
+    }
+}
+
+# Print summary
+cat(sprintf("\nMatched files: %d\n", nrow(rename_df)))
+cat(sprintf("Unmatched files: %d\n", length(unmatched_files)))
+
+# The rename_df data frame now contains the mapping between old filenames and new names
+
+# Unfortunately this causes some duplicates due to bad original naming (using both Roman numbers and numericals):
+dupes <- rename_df$new_name[duplicated(rename_df$new_name)]
+dupes <- rename_df |>
+    filter(new_name %in% dupes) 
+
+# Add suffixes to duplicated new_names to make them unique
+rename_df <- rename_df |>
+    group_by(new_name) |>
+    mutate(new_name = if (n() == 1) new_name else paste0(new_name, "_", row_number())) |>
+    ungroup()
+
+# Show new naming
+dupes <- dupes |>
+    left_join(rename_df, by = "old_name")
+
+print(head(dupes))
+```
+
+### Convert TSA -> CSV and select MAs with > 2 outcomes
+Converts all 1080 TSA files to CSV files and select only those with >2 studies for a given outcome. 
+In total, this leaves 961 ma`s for analysis.
+
+```{r}
+# empty list of dataframes
+df_list <- list()
+
+## loop trough TSA file list
+## warnings may be ignored
+for (i in 1:length(files)) {
+  
+    ## read each file
+    d <- readLines(paste0("source files/",files[i]),  encoding = "windows-1252")
+    
+    ## convert to tibble
+    d <- as_tibble(d) %>%
+      slice(which.max(value == "#TRIAL BEGIN") : n()) %>%
+      separate(col = value, into = c("var", "value"))  %>%
+      filter(var %in% c("year", "study", "interventionEvent", "interventionTotal", "controlEvent", "controlTotal"))
+    
+    ## select only relevant rows and convert to a usable data format
+    d <- d %>%
+      mutate(id = rep(1:(dim(d)[1] / 6), each = 6)) %>%
+      pivot_wider(names_from = var) %>%
+      mutate(across(c(interventionEvent, interventionTotal, controlEvent, controlTotal), as.numeric)) %>%
+      mutate(RCT = paste(study, year, sep = "")) %>%
+      select(RCT, interventionEvent, interventionTotal, controlEvent, controlTotal)
+    
+    ## add to list
+    df_list[[i]] <- d
+}
+
+names(df_list) <- rename_df$new_name
+
+## identify meta-analyses (MAs) with <3 studies because this leads to an error in the analyses.
+small_MAs <- sapply(df_list, function(x) { 
+  if (nrow(x) < 3) return(x)
+})
+small_MAs <- Filter(Negate(is.null), small_MAs)
+
+## limit df_list to include only MAs with >2 studies for a given outcome
+large_MAs <- sapply(df_list, function(x) { 
+  if (nrow(x) > 2) return(x)
+})
+large_MAs <- Filter(Negate(is.null), large_MAs)
+
+## write to seperate csv's
+for (i in names(large_MAs)) {
+  write.csv(large_MAs[[i]], quote = FALSE, row.names = FALSE, file = paste0("results/csv icu/", i, ".csv"))
+}
+
+## write to rds file
+saveRDS(large_MAs, file = "results/ma_icu.RDS")
+```
+
+# Cardiology care meta-analyses
+We now load all cardiology meta-analyseses.
+
+```{r}
+# Get all xlsx files in the directory
+files <- list.files("source files", pattern = "\\.xlsx$", full.names = FALSE)
+cat(sprintf("Total XLSX files found: %d\n", length(files)))
+
+# list of dataframes
+df_list <- map(files, ~ read_xlsx(paste0("source files/", .)))
+
+names(df_list) <- tolower(gsub(pattern = ".xlsx", "", files))
+
+## identify meta-analyses (MAs) with <3 studies because this leads to an error in the analyses.
+small_MAs <- sapply(df_list, function(x) { 
+  if (nrow(x) < 3) return(x)
+})
+small_MAs <- Filter(Negate(is.null), small_MAs)
+
+## limit df_list to include only MAs with >2 studies for a given outcome
+large_MAs <- sapply(df_list, function(x) { 
+  if (nrow(x) > 2) return(x)
+})
+large_MAs <- Filter(Negate(is.null), large_MAs)
+
+## write to seperate csv's
+for (i in names(large_MAs)) {
+  write.csv(large_MAs[[i]], quote = FALSE, row.names = FALSE, file = paste0("results/csv cardio/", i, ".csv"))
+}
+
+## write to rds file
+saveRDS(large_MAs, file = "results/ma_cardio.RDS")
+```

@@ -1,0 +1,682 @@
+---
+title: Descriptives and analysis
+author: RJ Eck
+date: 10/20/2025
+date-format: long
+format:
+  html:
+    embed-resources: true
+    toc: true
+    toc-title: Contents
+    code-fold: true
+    code-tools: true
+    page-layout: full
+    smooth-scroll: true
+    highlight-style: github
+jupyter: ir
+---
+
+# Settings
+
+```{r}
+#| vscode: {languageId: r}
+pacman::p_load(tidyverse, here, stringr, lme4, kableExtra, meta, patchwork, viridis, httpgd, DT)
+
+# Set global plot resolution for all plots
+options(repr.plot.width = 14, repr.plot.height = 7)
+```
+
+```{r}
+#| vscode: {languageId: r}
+# load original data and results icu (using pooled mean cer0)
+ma_icu <- readRDS("results/ma_icu.RDS")
+ma_icu_results <- readRDS("results/ma_icu_results_cer0_mean.RDS")
+
+# load original data and results cardio (using pooled mean cer0)
+ma_cardio <- readRDS("results/ma_cardio.RDS")
+ma_cardio_results <- readRDS("results/ma_cardio_results_cer0_mean.RDS")
+```
+
+# ICU
+
+### Descriptives
+Note that while these are 958 meta-analyses of outcomes, several outcomes may have been included in the same single systematic review so the number of systemic reviews is lower. /n Where I refer to 'meta-analysis' in this analysis, I therefore refer to the outcome level, and not the systematic review level.
+
+**Overview of MAs**
+
+```{r}
+#| notebookRunGroups: {groupValue: '1'}
+#| vscode: {languageId: r}
+studies_per_ma <- c()
+patients_per_ma <- c()
+
+for (i in seq_along(ma_icu)) {
+    # number of studies per MA
+    n <- nrow(ma_icu[[i]])
+    studies_per_ma[i] <- n
+    # number of patients per MA
+    intervention_total <- sum(ma_icu[[i]]$interventionTotal)
+    control_total <- sum(ma_icu[[i]]$controlTotal)
+    patients_per_ma[i] <- intervention_total + control_total
+}
+
+d <- tibble(
+    studies = studies_per_ma,
+    patients = patients_per_ma
+)
+
+d <- d |> mutate(
+    patients_ma_cat = case_when(
+        patients < 500 ~ "<500",
+        500 <= patients & patients < 1000 ~ "500-1000",
+        1000 <= patients & patients < 2000 ~ "1000-2000",
+        patients >= 2000 ~ ">2000"
+    ),
+    patients_study = patients / studies,
+    patients_study_cat = case_when(
+        patients_study < 100 ~ "<100",
+        100 <= patients_study & patients_study < 250 ~ "100-250",
+        patients_study >= 250 ~ ">250"
+    )
+)
+knitr::kable(summary(d))
+knitr::kable(head(d, 15))
+```
+
+### Prepare plots
+1. Number of studies per MA and total number patients per MA
+2. Number of studies per MA and mean number of patients per study in each MA
+
+```{r}
+#| notebookRunGroups: {groupValue: '2'}
+#| vscode: {languageId: r}
+# Define complementary color palettes
+# Define complementary color palettes
+ma_palette <- c("#495867", "#f76c5e", "#5ec9c9", "#f7c95e")
+
+study_palette <- c("#495867", "#f76c5e", "#f7c95e")
+
+# Number of studies per MA and total number patients per MA
+p1 <- d |>
+    mutate(patients_ma_cat = factor(patients_ma_cat,
+        levels = c(">2000", "1000-2000", "500-1000", "<500")
+    )) |>
+    ggplot(aes(x = studies, fill = patients_ma_cat)) +
+    geom_histogram(binwidth = 1, position = "stack", color = "black") +
+    scale_fill_manual(values = ma_palette) +
+    coord_cartesian(xlim=c(0, 50)) +
+    labs(
+        x = NULL,
+        y = "MAs (ICU)",
+        fill = "Patients per MA"
+    )  +
+    guides(
+        fill = guide_legend(position = "inside")) +
+     theme(
+        legend.position.inside = c(0.85, 0.5),
+        panel.background = element_rect(fill = "white"),
+        axis.line =  element_line(linewidth = 0.5, linetype = "solid", colour = "black"),
+        axis.text = element_text(size =12),
+        axis.title = element_text(size = 15),
+        legend.text = element_text(size = 10)
+        )
+
+
+# Number of studies per meta-analysed outcome and mean number of patients per study
+p2 <- d |>
+    mutate(patients_study_cat = factor(patients_study_cat,
+        levels = c(">250", "100-250", "<100")
+    )) |>
+    ggplot(aes(x = studies, fill = patients_study_cat)) +
+    geom_histogram(binwidth = 1, position = "stack", color = "black") +
+    scale_fill_manual(values = study_palette) +
+    coord_cartesian(xlim=c(0, 50)) +
+    labs(
+        x = NULL,
+        y = NULL,
+        fill = "Patients per RCT"
+    ) +
+    guides(
+        fill = guide_legend(position = "inside")) +
+    theme(
+        legend.position.inside = c(0.85, 0.5),
+        panel.background = element_rect(fill = "white"),
+        axis.line =  element_line(linewidth = 0.5, linetype = "solid", colour = "black"),
+        axis.text = element_text(size =12),
+        legend.text = element_text(size = 10)
+        )
+p1
+p2
+```
+
+### Analyses
+
+#### Overview of fitted results and plot of CER vs RR
+- Several extreme values
+- Loess fit shows no sign of a (linear) relationship between CER and log(RR)
+
+```{r}
+#| vscode: {languageId: r}
+# several extreme values
+kable(summary(ma_icu_results[, c(2:11)]))
+
+# plot CER vs log(RR)
+ggplot(ma_icu_results, aes(x = CER0, y = log(RR))) +
+    geom_point(alpha = 0.5) +
+    geom_smooth(method = "loess", se = FALSE, color = "blue")
+```
+
+#### Calculate Z values
+
+```{r}
+#| vscode: {languageId: r}
+# calculate standard error
+ma_icu_results <- ma_icu_results %>%
+    mutate(
+        SE = (b.upper95 - b.lower95) / (2 * 1.96),
+        zval = b / SE
+    )
+
+# Plot summary
+summary(ma_icu_results$zval)
+```
+
+And show 20 largest values
+
+```{r}
+#| vscode: {languageId: r}
+ma_icu_results |>
+    arrange(desc(abs(zval))) |>
+    slice(1:20)
+```
+
+**Assess Z-values between 1.5 and 4**
+
+The 95% ci may not always correspond directly due to sampling from a non-normal distribution but this should roughly be comparable. This sanity check shows two outliers: ma428o3 and 711o3. The other results seem roughly fine.
+
+```{r}
+#| vscode: {languageId: r}
+# Filter and arrange the data
+d <- ma_icu_results %>%
+    filter(zval >= 1.5 & zval <= 4) %>%
+    select(study, b, b.lower95, b.upper95, zval) %>%
+    arrange(zval)
+
+# Add a row number to the data for plotting
+d <- d %>% mutate(row = row_number())
+
+# Plot the data
+ggplot(d, aes(x = row)) +
+    geom_point(aes(y = b), color = "black") +
+    geom_errorbar(aes(ymin = b.lower95, ymax = b.upper95, color = (b.lower95 <= 0 & b.upper95 >= 0)), width = 0.2) +
+    scale_color_manual(values = c("blue", "red"), guide = "none") +
+    geom_point(aes(y = zval), color = "black") +
+    geom_hline(yintercept = 0) +
+    geom_hline(yintercept = 1.96, linetype = "dashed") +
+    geom_text(aes(y = zval, label = ifelse(zval < 1.96 & b.lower95 >= 0, study, "")), vjust = 9, hjust = -0.2) +
+    labs(
+        x = "MA number", y = "upper black dot = Z-value, lower black dot = b value and 95% CI",
+        title = "Comparison of 95% CIs of b to z-values",
+        subtitle = "Blue: 95% CI excludes 0, Red: 95% includes zero"
+    ) +
+    theme_minimal()
+```
+
+Inspect outliers in more detail. No clear structural reason, so most likely variation in sampling (asymmetric confidence boundaries)
+
+```{r}
+#| vscode: {languageId: r}
+# Show source data
+ma_icu[c("ma428o3", "ma711o3")]
+```
+
+And outlier results:
+
+```{r}
+#| vscode: {languageId: r}
+# Show results
+ma_icu_results |>
+    filter(study %in% c("ma428o3.csv", "ma711o3.csv"))
+```
+
+**Identify MAs with Z > 4**
+
+Statistical significance is defined as Z > 4 after applying a Bonferroni correction; 0.05/961 rougly equals 0.00005
+
+```{r}
+#| vscode: {languageId: r}
+# list of z values > 4
+zlarge <- ma_icu_results |>
+    filter(zval >= 4 | zval <= -4) |>
+    arrange(zval)
+kable(zlarge)
+```
+
+#### Compare RRs for lowest, empirical mean, and highest CER
+
+```{r}
+#| vscode: {languageId: r}
+rr_cer0min <- readRDS("results/ma_icu_results_cer0_min.RDS") |>
+    filter(study %in% zlarge$study) |>
+    select(study, RR, RR.lower95, RR.upper95)
+
+rr_cer0mean <- readRDS("results/ma_icu_results_cer0_mean.RDS") |>
+    filter(study %in% zlarge$study) |>
+    select(study, RR, RR.lower95, RR.upper95)
+
+rr_cer0max <- readRDS("results/ma_icu_results_cer0_max.RDS") |>
+    filter(study %in% zlarge$study) |>
+    select(study, RR, RR.lower95, RR.upper95)
+
+# Add CER0 type to each data frame
+rr_cer0min$CER0 <- "min"
+rr_cer0mean$CER0 <- "mean"
+rr_cer0max$CER0 <- "max"
+
+# Combine into one data frame
+rr_all <- bind_rows(rr_cer0max, rr_cer0mean, rr_cer0min) |>
+# and add zvalues
+    left_join(zlarge[,c(1,13)], by = "study")
+
+# Check for negative RR values and show warning
+negative_rr <- rr_all |> filter(RR <= 0 | RR.lower95 <= 0 | RR.upper95 <= 0)
+if(nrow(negative_rr) > 0) {
+    cat("WARNING: Found", nrow(negative_rr), "rows with negative or zero RR values:\n")
+    print(negative_rr)
+    cat("\nThese will be excluded from the log-scale plot.\n")
+}
+
+# Filter out negative or zero RR values for plotting
+rr_all_positive <- rr_all |> 
+    filter(RR > 0 & RR.lower95 > 0 & RR.upper95 > 0)
+
+# Order studies for plotting
+rr_all_positive$study <- factor(rr_all_positive$study, levels = unique(rr_all_positive$study))
+
+# Sort by RR for CER0 == "mean"
+rr_all_positive <- rr_all_positive |>
+    group_by(study) |>
+    arrange(study)
+
+# Get the order of studies by RR at CER0 == "mean"
+study_order <- rr_all_positive |>
+    filter(CER0 == "mean") |>
+    arrange(desc(RR)) |>
+    pull(study)
+
+# Set factor levels for plotting
+rr_all_positive$study <- factor(rr_all_positive$study, levels = study_order)
+
+# Plot: Forest plot style, grouped by study
+
+# Custom color palette for CER0
+cer0_palette <- c("#495867", "#f76c5e", "#5ec9c9")
+
+names(cer0_palette) <- c("max", "mean", "min")
+
+pRR_ICU <- ggplot(rr_all_positive, aes(y = study, x = RR, color = CER0, group = CER0)) +
+    geom_vline(xintercept = c(0.1, 0.5, 1, 2.5, 5, 7.5, 10), linewidth = 0.1, alpha = 0.05) +
+    geom_hline(yintercept = seq_along(levels(rr_all_positive$study)), linewidth = 0.1, alpha = 0.05) +
+    geom_point(size = 5, shape = 18) +
+    geom_errorbarh(aes(xmin = RR.lower95, xmax = RR.upper95), height = 0.2, linewidth = 0.8) +
+    scale_color_manual(values = cer0_palette) +
+    scale_x_continuous(
+        trans = "log2", 
+        breaks = c(0.1, 0.5, 1, 2.5, 5, 7.5, 10), 
+        labels = c("0.1","0.5", "1", "2.5", "5", "7.5", "10")) +
+    labs(
+        y = "Meta-analysis",
+        x = "Risk Ratio (RR)",
+        title = "Estimated relative risks at different control event rates",
+        subtitle = if(nrow(negative_rr) > 0) paste("Note:", nrow(negative_rr), "studies with negative RR excluded") else NULL,
+        color = "CER"
+    ) +
+    theme(
+        axis.line = element_line("black"),
+        axis.text = element_text(size = 13),
+        axis.title = element_text(size = 15),
+        title = element_text(size = 15),
+        legend.position = "right",
+        panel.background = element_rect("white")
+    )
+
+print(pRR_ICU)
+```
+
+#### Plot CER standard deviation versus Z-values
+
+We remove 1 outlier with z=138 (ma566o1.csv)
+
+```{r}
+#| vscode: {languageId: r}
+palette <- c("#495867", "#f76c5e")
+
+ma_icu_results |>
+    filter(zval < 100) |>
+    mutate(zval_large = factor(ifelse(zval > 3, 1, 0),
+                              labels = c("z ≤ 3", "z > 3"))) |>
+    ggplot(aes(x = zval_large, y = CER0.sd, fill = zval_large)) +
+    geom_boxplot(alpha = 1, 
+                outlier.shape = 16, 
+                outlier.size = 1, 
+                linewidth = 1.5, 
+                fatten = 2,
+                width = 0.1) +
+    scale_fill_manual(values = palette) +
+    labs(
+        title = "CER standard deviation by z value group",
+        x = "Z value",
+        y = "Standard deviation"
+    ) +
+    theme(
+        axis.line = element_line(color = "black", linewidth =1),
+        axis.ticks = element_line(color = "black", linewidth =1),
+        axis.text = element_text(size = 18),
+        axis.title = element_text(size = 17),
+        title = element_blank(),
+        legend.position = "none",
+        panel.background = element_rect(fill = "white")
+    )
+```
+
+# Cardiology
+### Descriptives
+
+**Overview of MAs** 
+
+n = 198 MAs
+
+```{r}
+#| vscode: {languageId: r}
+studies_per_ma <- c()
+patients_per_ma <- c()
+
+for (i in seq_along(ma_cardio)) {
+    # number of studies per MA
+    n <- nrow(ma_cardio[[i]])
+    studies_per_ma[i] <- n
+    # number of patients per MA
+    intervention_total <- sum(ma_cardio[[i]]$interventionTotal)
+    control_total <- sum(ma_cardio[[i]]$controlTotal)
+    patients_per_ma[i] <- intervention_total + control_total
+}
+
+d <- tibble(
+    studies = studies_per_ma,
+    patients = patients_per_ma
+)
+
+d <- d |> mutate(
+    patients_ma_cat = case_when(
+        patients < 500 ~ "<500",
+        500 <= patients & patients < 1000 ~ "500-1000",
+        1000 <= patients & patients < 2000 ~ "1000-2000",
+        patients >= 2000 ~ ">2000"
+    ),
+    patients_study = patients / studies,
+    patients_study_cat = case_when(
+        patients_study < 100 ~ "<100",
+        100 <= patients_study & patients_study < 250 ~ "100-250",
+        patients_study >= 250 ~ ">250"
+    )
+)
+
+kable(summary(d))
+kable(head(d, 15))
+```
+
+### Prepare plots
+1. Number of studies per MA and total number patients per MA
+2. Number of studies per MA and mean number of patients per study in each MA
+
+Note; 1 outlier with 86 studies not shown for clarity (x-axis is truncated at 50)
+
+```{r}
+#| vscode: {languageId: r}
+# Define complementary color palettes
+ma_palette <- c("#495867", "#f76c5e", "#5ec9c9", "#f7c95e")
+
+study_palette <- c("#495867", "#f76c5e", "#f7c95e")
+
+# Number of studies per MA and total number patients per MA
+p3 <- d |>
+    mutate(patients_ma_cat = factor(patients_ma_cat,
+        levels = c(">2000", "1000-2000", "500-1000", "<500")
+    )) |>
+    ggplot(aes(x = studies, fill = patients_ma_cat)) +
+    geom_histogram(binwidth = 1, position = "stack", color = "black") +
+    scale_fill_manual(values = ma_palette) +
+    coord_cartesian(xlim=c(0, 50)) +
+    labs(
+        x = "RCTs (n)",
+        y = "MAs (cardiology)",
+        fill = "Patients per MA"
+    ) +
+    guides(
+        fill = guide_legend(position = "inside")) +
+     theme(
+        legend.position.inside = c(0.85, 0.5),
+        panel.background = element_rect(fill = "white"),
+        axis.line =  element_line(linewidth = 0.5, linetype = "solid", colour = "black"),
+        axis.text = element_text(size =12),
+        axis.title = element_text(size = 15),
+        legend.text = element_text(size = 10)
+        )
+
+
+# Number of studies per meta-analysed outcome and mean number of patients per study
+p4 <- d |>
+    mutate(patients_study_cat = factor(patients_study_cat,
+        levels = c(">250", "100-250", "<100")
+    )) |>
+    ggplot(aes(x = studies, fill = patients_study_cat)) +
+    geom_histogram(binwidth = 1, position = "stack", color = "black") +
+    scale_fill_manual(values = study_palette) +
+    coord_cartesian(xlim=c(0, 50)) +
+    labs(
+        x = "RCTs  (n)",
+        y = NULL,
+        fill = "Patients per RCT"
+    ) +
+    guides(
+        fill = guide_legend(position = "inside")) +
+     theme(
+        legend.position.inside = c(0.85, 0.5),
+        panel.background = element_rect(fill = "white"),
+        axis.line =  element_line(linewidth = 0.5, linetype = "solid", colour = "black"),
+        axis.text = element_text(size =12),
+        axis.title = element_text(size = 15),
+        legend.text = element_text(size = 10)
+        )
+    
+p3
+p4
+```
+
+### Analyses
+
+#### Overview of fitted results and plot of CER vs RR**
+- Several extreme values
+- Loess fit shows no sign of a (linear) relationship between CER and log(RR)
+
+```{r}
+#| vscode: {languageId: r}
+# several extreme values
+kable(summary(ma_cardio_results[, c(2:11)]))
+
+# plot CER vs log(RR)
+ggplot(ma_cardio_results, aes(x = CER0, y = log(RR))) +
+    geom_point(alpha = 0.5) +
+    geom_smooth(method = "loess", se = T, color = "blue")
+```
+
+#### Calculate Z values
+
+```{r}
+#| vscode: {languageId: r}
+# calculate standard error
+ma_cardio_results <- ma_cardio_results %>%
+    mutate(
+        SE = (b.upper95 - b.lower95) / (2 * 1.96),
+        zval = b / SE
+    )
+
+# Plot summary
+summary(ma_cardio_results$zval)
+```
+
+And show 20 largest values, note that vsma103.csv contains a large negative z values (-3.987570)
+
+```{r}
+#| vscode: {languageId: r}
+ma_cardio_results |>
+    arrange(desc(abs(zval))) |>
+    slice(1:20)
+```
+
+**Identify MAs with Z > 4**
+
+Statistical significance is defined as Z > 4
+
+```{r}
+#| vscode: {languageId: r}
+# list of z values <4 or >4
+zlarge <- ma_cardio_results |>
+    filter(zval >= 4| zval <= -4) |>
+    arrange(zval)
+kable(zlarge)
+```
+
+#### Compare RRs for lowest, empirical mean, and highest CER
+4 Studies contain negative RRs. See why in 2. run regression.ipynb where this is examined in more detail. 
+In short, it is caused by a negative predicted TER and then RR = TER/CER becomes negative.
+
+```{r}
+#| vscode: {languageId: r}
+rr_cer0min <- readRDS("results/ma_cardio_results_cer0_min.RDS") |>
+    filter(study %in% zlarge$study) |>
+    select(study, RR, RR.lower95, RR.upper95)
+
+rr_cer0mean <- readRDS("results/ma_cardio_results_cer0_mean.RDS") |>
+    filter(study %in% zlarge$study) |>
+    select(study, RR, RR.lower95, RR.upper95)
+
+rr_cer0max <- readRDS("results/ma_cardio_results_cer0_max.RDS") |>
+    filter(study %in% zlarge$study) |>
+    select(study, RR, RR.lower95, RR.upper95)
+
+# Add CER0 type to each data frame
+rr_cer0min$CER0 <- "min"
+rr_cer0mean$CER0 <- "mean"
+rr_cer0max$CER0 <- "max"
+
+# Combine into one data frame
+rr_all <- bind_rows(rr_cer0max, rr_cer0mean, rr_cer0min) |>
+# and add zvalues
+    left_join(zlarge[,c(1,13)], by = "study")
+
+# Check for negative RR values and show warning
+negative_rr <- rr_all |> filter(RR <= 0 | RR.lower95 <= 0 | RR.upper95 <= 0)
+if(nrow(negative_rr) > 0) {
+    cat("WARNING: Found", nrow(negative_rr), "rows with negative or zero RR values:\n")
+    print(negative_rr)
+    cat("\nThese will be excluded from the log-scale plot.\n")
+}
+
+# Filter out negative or zero RR values for plotting
+rr_all_positive <- rr_all |> 
+    filter(RR > 0 & RR.lower95 > 0 & RR.upper95 > 0)
+
+# Order studies for plotting
+rr_all_positive$study <- factor(rr_all_positive$study, levels = unique(rr_all_positive$study))
+
+# Sort by RR for CER0 == "mean"
+rr_all_positive <- rr_all_positive |>
+    group_by(study) |>
+    arrange(study)
+
+# Get the order of studies by RR at CER0 == "mean"
+study_order <- rr_all_positive |>
+    filter(CER0 == "mean") |>
+    arrange(desc(RR)) |>
+    pull(study)
+
+# Set factor levels for plotting
+rr_all_positive$study <- factor(rr_all_positive$study, levels = study_order)
+
+# Plot: Forest plot style, grouped by study
+
+# Custom color palette for CER0
+cer0_palette <- c("#495867", "#f76c5e", "#5ec9c9")
+
+names(cer0_palette) <- c("max", "mean", "min")
+
+pRR_cardio <- ggplot(rr_all_positive, aes(y = study, x = RR, color = CER0, group = CER0)) +
+    geom_vline(xintercept = c(0.1, 0.5, 1, 2.5, 5, 7.5, 10), linewidth = 0.1, alpha = 0.05) +
+    geom_hline(yintercept = seq_along(levels(rr_all_positive$study)), linewidth = 0.1, alpha = 0.05) +
+    geom_point(size = 5, shape = 18) +
+    geom_errorbarh(aes(xmin = RR.lower95, xmax = RR.upper95), height = 0.2, linewidth = 0.8) +
+    scale_color_manual(values = cer0_palette) +
+    scale_x_continuous(
+        trans = "log2", 
+        breaks = c(0.1, 0.5, 1, 2.5, 5, 7.5, 10), 
+        labels = c("0.1","0.5", "1", "2.5", "5", "7.5", "10")) +
+    labs(
+        y = "Meta-analysis",
+        x = "Risk Ratio (RR)",
+        title = "Estimated relative risks at different control event rates",
+        subtitle = if(nrow(negative_rr) > 0) paste("Note:", nrow(negative_rr), "studies with negative RR excluded") else NULL,
+        color = "CER"
+    ) +
+    theme(
+        axis.line = element_line("black"),
+        axis.text = element_text(size = 13),
+        axis.title = element_text(size = 15),
+        title = element_text(size = 15),
+        legend.position = "right",
+        panel.background = element_rect("white")
+    )
+
+print(pRR_cardio)
+```
+
+#### Plot CER standard deviation versus Z-values
+
+```{r}
+#| vscode: {languageId: r}
+palette <- c("#495867", "#f76c5e")
+
+ma_cardio_results |>
+    mutate(zval_large = factor(ifelse(zval > 3, 1, 0),
+                              labels = c("z ≤ 3", "z > 3"))) |>
+    ggplot(aes(x = zval_large, y = CER0.sd, fill = zval_large)) +
+    geom_boxplot(alpha = 1, 
+                outlier.shape = 16, 
+                outlier.size = 1, 
+                linewidth = 1.5, 
+                fatten = 2,
+                width = 0.1) +
+    scale_fill_manual(values = palette) +
+    labs(
+        title = "CER standard deviation by z value group",
+        x = "Z value",
+        y = "Standard deviation"
+    ) +
+    theme(
+        axis.line = element_line(color = "black", linewidth =1),
+        axis.ticks = element_line(color = "black", linewidth =1),
+        axis.text = element_text(size = 18),
+        axis.title = element_text(size = 17),
+        title = element_blank(),
+        legend.position = "none",
+        panel.background = element_rect(fill = "white")
+    )
+```
+
+# Combined descriptive plots for MAs and studys per MA
+
+```{r}
+#| vscode: {languageId: r}
+p1 + p2 + p3 + p4 + plot_layout(axes = "collect")
+```
+

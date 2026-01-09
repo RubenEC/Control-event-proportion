@@ -1,0 +1,11 @@
+RCT,interventionEvent,interventionTotal,controlEvent,controlTotal
+1,2,20,2,20
+2,1,40,2,40
+3,2,46,1,48
+4,0,38,1,39
+5,0,19,2,21
+6,1,60,0,60
+7,3,118,0,104
+8,1,50,2,50
+9,0,56,1,56
+10,1,50,1,50
